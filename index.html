@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Читалка RSVP</title>
+<meta name="theme-color" content="#111318" id="themeColor">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Читалка">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ЧТЕНИЕ -->
+  <section class="view active" id="view-read">
+    <header class="top">
+      <div class="titlebox">
+        <div class="tag">READING STUDIO</div>
+        <div class="booktitle" id="bookTitle">Книга не выбрана</div>
+      </div>
+      <button class="iconbtn" id="themeBtn" aria-label="Сменить тему">☾</button>
+    </header>
+
+    <select id="chapters" aria-label="Глава" disabled><option>Сначала добавь книгу</option></select>
+
+    <div class="stage" id="stage" role="button" aria-label="Нажми, чтобы читать или поставить на паузу">
+      <div class="tick top"></div>
+      <div class="word" id="word">Готова читать?</div>
+      <div class="sentbar" id="sentbar"></div>
+      <div class="tick bottom"></div>
+      <div class="stageinfo" id="counter">—</div>
+    </div>
+
+    <div class="toolbar">
+      <button id="prevSent" title="Предыдущее предложение">⏮</button>
+      <button id="back" title="Назад на 10 слов">↶ 10</button>
+      <button id="play" class="primary">▶ Читать</button>
+      <button id="forward" title="Вперёд на 10 слов">10 ↷</button>
+      <button id="nextSent" title="Следующее предложение">⏭</button>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="small">Глава</span><strong id="percent">0%</strong></div>
+      <input id="seek" class="range" type="range" min="0" max="1000" value="0" step="1" aria-label="Позиция в главе">
+      <div class="times">
+        <div><span class="small">До конца главы</span><b id="tChapter">—</b></div>
+        <div><span class="small">До конца книги</span><b id="tBook">—</b></div>
+      </div>
+      <div class="bookbar"><i id="bookFill"></i></div>
+      <div class="small" id="bookInfo">—</div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="small">Скорость чтения</span><strong id="speedlabel">500 слов/мин</strong></div>
+      <div class="speedctl">
+        <button id="spdMinus" aria-label="Медленнее">−25</button>
+        <input id="spdRange" class="range" type="range" min="100" max="1500" step="25" value="500" aria-label="Скорость">
+        <button id="spdPlus" aria-label="Быстрее">+25</button>
+      </div>
+      <div class="speed" id="speeds"></div>
+    </div>
+  </section>
+
+  <!-- БИБЛИОТЕКА -->
+  <section class="view" id="view-lib">
+    <header class="top"><div class="titlebox"><div class="tag">LIBRARY</div><div class="booktitle">Мои книги</div></div></header>
+    <label class="btn primary wide" for="file">＋ Добавить книги</label>
+    <input type="file" id="file" multiple style="display:none">
+    <div class="hint">EPUB, FB2 (и .fb2.zip), TXT, DOCX, PDF с текстом, HTML. Можно выбрать сразу несколько файлов. Книги хранятся прямо на телефоне и работают без интернета.</div>
+    <div class="status" id="status"></div>
+    <div id="libList"></div>
+    <button class="btn danger wide" id="wipeAll" style="display:none">Удалить все книги</button>
+  </section>
+
+  <!-- НАСТРОЙКИ -->
+  <section class="view" id="view-set">
+    <header class="top"><div class="titlebox"><div class="tag">SETTINGS</div><div class="booktitle">Настройки</div></div></header>
+
+    <div class="card">
+      <div class="cardtitle">Тема</div>
+      <div class="seg" id="themeSeg">
+        <button data-theme="dark">Тёмная</button>
+        <button data-theme="light">Светлая</button>
+      </div>
+      <label class="ctl">Размер слова <output data-o="fontSize"></output>
+        <input class="range" type="range" data-k="fontSize" min="28" max="96" step="2"></label>
+    </div>
+
+    <div class="card">
+      <div class="cardtitle">Цветная буква</div>
+      <div class="preview"><div class="word" id="preview"></div></div>
+      <label class="check"><input type="checkbox" data-k="hlOn"> Подсвечивать букву в каждом слове</label>
+      <label class="ctl">Какая буква
+        <select data-k="hlMode"><option value="first">Первая буква</option><option value="orp">Оптимальная (ORP, по центру слова)</option></select></label>
+      <label class="ctl">Насыщенность цвета <output data-o="hlSat"></output>
+        <input class="range" type="range" data-k="hlSat" min="0" max="100" step="1"></label>
+      <label class="ctl">Оттенок (0 = красный) <output data-o="hlHue"></output>
+        <input class="range" type="range" data-k="hlHue" min="0" max="360" step="1"></label>
+      <label class="ctl">Плавное угасание цвета <output data-o="hlFade"></output>
+        <input class="range" type="range" data-k="hlFade" min="0" max="1500" step="50"></label>
+      <div class="hint">Нажми на слово «Пример», чтобы увидеть угасание. Угасание: буква появляется цветной и за это время плавно становится обычного цвета. 0 — не угасает.</div>
+    </div>
+
+    <div class="card">
+      <div class="cardtitle">Границы предложений и паузы</div>
+      <label class="check"><input type="checkbox" data-k="sentCue"> Показывать конец предложения (вспышка и линия)</label>
+      <label class="ctl">Пауза в конце предложения <output data-o="sentMult"></output>
+        <input class="range" type="range" data-k="sentMult" min="1" max="4" step="0.1"></label>
+      <label class="ctl">Пауза на запятых и тире <output data-o="commaMult"></output>
+        <input class="range" type="range" data-k="commaMult" min="1" max="2.5" step="0.1"></label>
+      <label class="check"><input type="checkbox" data-k="longWords"> Чуть дольше показывать длинные слова</label>
+      <label class="check"><input type="checkbox" data-k="autoNext"> Сама переходить к следующей главе</label>
+      <div class="hint">Паузы входят в расчёт «времени до конца», поэтому оно честное.</div>
+    </div>
+
+    <div class="card">
+      <div class="cardtitle">Прочее</div>
+      <label class="check"><input type="checkbox" data-k="wakeLock"> Не гасить экран во время чтения</label>
+      <button class="btn wide" id="persistBtn">Закрепить хранилище (чтобы iOS не чистил книги)</button>
+      <div class="hint" id="storageInfo"></div>
+    </div>
+    <div class="footer">Версия <span id="ver"></span>. Всё работает офлайн: книги, прогресс и скорость лежат в памяти этого приложения на телефоне.</div>
+  </section>
+</div>
+
+<nav class="tabs">
+  <button data-tab="read" class="active"><i>◉</i>Читать</button>
+  <button data-tab="lib"><i>▤</i>Книги</button>
+  <button data-tab="set"><i>⚙</i>Настройки</button>
+</nav>
+
+<script src="lib/jszip.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
