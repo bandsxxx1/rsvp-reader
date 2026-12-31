@@ -1,20 +1,43 @@
 (()=>{'use strict';
-const VERSION='1.0.0';
+const VERSION='1.1.0';
 const $=id=>document.getElementById(id);
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const hasOwn=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
 
 /* ───────── Настройки ───────── */
 const DEFAULTS={theme:'dark',fontSize:56,hlOn:true,hlMode:'first',hlSat:85,hlHue:0,hlFade:350,
-  commaMult:1.4,sentMult:2.4,longWords:true,sentCue:true,autoNext:true,wakeLock:true,speed:500,last:''};
+  commaMult:1.4,sentMult:2.4,longWords:true,sentCue:true,autoNext:true,wakeLock:true,
+  autoComplete:true,autoCompletePct:95,speed:500,last:''};
 let S={...DEFAULTS};
 try{Object.assign(S,JSON.parse(localStorage.getItem('rsvp-settings')||'{}'))}catch(e){}
 const saveSettings=()=>{try{localStorage.setItem('rsvp-settings',JSON.stringify(S))}catch(e){}};
+
+/* ───────── Цели и история прочитанных книг ───────── */
+const GOALS_KEY='rsvp-goals-v1';
+const MONTHS_NOM=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+const MONTHS_SHORT=['Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек'];
+let G={yearTargets:{},defaultYearTarget:12,monthTargets:{},defaultMonthTarget:1,customGoals:[],history:[]};
+try{
+  const raw=JSON.parse(localStorage.getItem(GOALS_KEY)||'{}');
+  if(raw&&typeof raw==='object'){
+    if(raw.yearTargets&&typeof raw.yearTargets==='object')G.yearTargets=raw.yearTargets;
+    if(typeof raw.defaultYearTarget==='number')G.defaultYearTarget=raw.defaultYearTarget;
+    if(raw.monthTargets&&typeof raw.monthTargets==='object')G.monthTargets=raw.monthTargets;
+    if(typeof raw.defaultMonthTarget==='number')G.defaultMonthTarget=raw.defaultMonthTarget;
+    if(Array.isArray(raw.customGoals))G.customGoals=raw.customGoals;
+    if(Array.isArray(raw.history))G.history=raw.history;
+  }
+}catch(e){}
+const saveGoals=()=>{try{localStorage.setItem(GOALS_KEY,JSON.stringify(G))}catch(e){}};
 
 /* ───────── Состояние ───────── */
 const speeds=[200,250,300,350,400,450,500,550,600,650,700,750,800,900,1000,1200];
 let lib=new Map();          // id -> meta
 let cur=null;               // {meta, secs:[{title,words}]}
 let index=0,pos=0,wpm=500,playing=false,timer=null,nextAt=0,lastSave=0,wake=null;
+let sessionTicks=0,toastTimer=null;
+let libFilter='all',shelfScope='year';
+let viewYear=new Date().getFullYear(),viewMonth=new Date().getMonth();
 
 /* ───────── IndexedDB (с запасным вариантом в памяти) ───────── */
 let db=null;const memData=new Map();
@@ -34,7 +57,7 @@ const dbPutMeta=async meta=>{lib.set(meta.id,meta);if(db)try{await tx('meta','re
 const dbGetData=async id=>db?await tx('data','readonly',d=>d.get(id)):memData.get(id);
 const dbDelete=async id=>{lib.delete(id);memData.delete(id);if(db)await tx(['meta','data'],'readwrite',(m,d)=>{m.delete(id);return d.delete(id)})};
 
-/* ───────── Утилиты текста ───────── */
+/* ───────── Утилиты текста и дат ───────── */
 const toWords=t=>(t||'').replace(/\u00ad/g,'').replace(/(\p{L})([—–])(?=\p{L})/gu,'$1$2 ').match(/\S+/gu)||[];
 const letters=w=>w.replace(/[^\p{L}\p{N}]/gu,'').length;
 const isSent=w=>/[.!?…]+["'»”’)\]]*$/u.test(w)&&!/^(\p{L}\.){1,3}$/u.test(w.replace(/["'»”’)\]]+$/u,''));
@@ -50,6 +73,28 @@ function decodeText(buf,forced){
 const elems=(doc,name)=>[...doc.getElementsByTagName('*')].filter(e=>e.localName===name);
 const BLOCK='p,div,br,li,tr,td,th,h1,h2,h3,h4,h5,h6,blockquote,section,article,dt,dd,pre,v,subtitle,title';
 const spaceBlocks=root=>root.querySelectorAll(BLOCK).forEach(e=>e.after(e.ownerDocument.createTextNode(' ')));
+
+const decl=(n,f)=>{const a=Math.abs(n)%100,b=a%10;if(a>10&&a<20)return f[2];if(b>1&&b<5)return f[1];if(b===1)return f[0];return f[2]};
+const fmtDec=n=>String(n).replace('.',',');
+const fmtWords=n=>{if(!n)return'0';if(n>=1e6)return fmtDec((n/1e6).toFixed(1))+' млн';if(n>=1e3)return Math.round(n/1e3)+' тыс.';return n.toLocaleString('ru-RU')};
+const toYMD=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const parseYMD=s=>{const [y,m,d]=(s||'').split('-').map(Number);return y&&m&&d?new Date(y,m-1,d):null};
+const fmtShortDate=iso=>{const d=new Date(iso);if(isNaN(d))return'';const sameY=d.getFullYear()===new Date().getFullYear();
+  return d.toLocaleDateString('ru-RU',sameY?{day:'numeric',month:'short'}:{day:'numeric',month:'short',year:'numeric'})};
+const monthKey=(y,m)=>`${y}-${String(m+1).padStart(2,'0')}`;
+const getYearTarget=y=>hasOwn(G.yearTargets,y)?G.yearTargets[y]:G.defaultYearTarget;
+const setYearTarget=(y,v)=>{const n=clamp(Math.round(v),0,500);G.yearTargets[y]=n;if(y>=new Date().getFullYear())G.defaultYearTarget=n;saveGoals()};
+const getMonthTarget=(y,m)=>{const k=monthKey(y,m);return hasOwn(G.monthTargets,k)?G.monthTargets[k]:G.defaultMonthTarget};
+const setMonthTarget=(y,m,v)=>{const n=clamp(Math.round(v),0,100);G.monthTargets[monthKey(y,m)]=n;const now=new Date();if(y>now.getFullYear()||(y===now.getFullYear()&&m>=now.getMonth()))G.defaultMonthTarget=n;saveGoals()};
+function currentWeekRange(now=new Date()){
+  const d=new Date(now.getFullYear(),now.getMonth(),now.getDate()),dow=(d.getDay()+6)%7;
+  const s=new Date(d);s.setDate(d.getDate()-dow);const e=new Date(s);e.setDate(s.getDate()+6);
+  return{start:toYMD(s),end:toYMD(e)};
+}
+function bookDoneWords(m,ch=m.chapter||0,p=m.pos||0){
+  let before=0;for(let j=0;j<ch&&j<m.sections.length;j++)before+=m.sections[j].n;
+  return clamp(before+p+1,0,m.total||1);
+}
 
 /* Делим слишком длинные разделы на части и называем безымянные */
 function finish(title,author,fmt,secs,base='Часть'){
@@ -136,15 +181,15 @@ function parseFB2(buf,fname){
   const doc=parseXML(decodeText(buf,enc));
   const textOf=el=>['p','v','subtitle','text-author'].includes(el.localName)?el.textContent:[...el.children].map(textOf).join(' ');
   const secs=[];
-  const walk=(sec,prefix)=>{
+  const walk=(sec)=>{
     const kids=[...sec.children],tEl=kids.find(k=>k.localName==='title');
     const title=tEl?textOf(tEl).replace(/\s+/g,' ').trim():'';
     const own=kids.filter(k=>k.localName!=='title'&&k.localName!=='section').map(textOf).join(' ');
     const w=toWords((title?title+' ':'')+own);
     if(w.length)secs.push({title:title||null,words:w});
-    kids.filter(k=>k.localName==='section').forEach(k=>walk(k,title));
+    kids.filter(k=>k.localName==='section').forEach(k=>walk(k));
   };
-  for(const body of elems(doc,'body')){if((body.getAttribute('name')||'')==='notes')continue;walk(body,'')}
+  for(const body of elems(doc,'body')){if((body.getAttribute('name')||'')==='notes')continue;walk(body)}
   const ti=elems(doc,'title-info')[0];
   const title=ti&&elems(ti,'book-title')[0]?.textContent?.trim()||fname.replace(/\.fb2$/i,'');
   const a=ti&&elems(ti,'author')[0];
@@ -221,6 +266,122 @@ async function parseFile(file,st){
   return parseTXT(await file.arrayBuffer(),file.name);
 }
 
+/* ───────── Тост-уведомления ───────── */
+function hideToast(){clearTimeout(toastTimer);$('toast').classList.remove('show')}
+function showToast(text,actions=[],ms=6500){
+  clearTimeout(toastTimer);
+  $('toastText').textContent=text;
+  const box=$('toastActs');box.replaceChildren();
+  for(const a of actions){
+    const b=document.createElement('button');
+    if(a.primary)b.className='primary';
+    b.textContent=a.label;
+    b.onclick=()=>{hideToast();a.onClick()};
+    box.append(b);
+  }
+  $('toast').classList.add('show');
+  toastTimer=setTimeout(hideToast,ms);
+}
+
+/* ───────── Логика целей и автозачёта ───────── */
+function calcPeriodStats(start,end,target,now=new Date()){
+  const items=G.history.filter(h=>{const d=new Date(h.finishedAt);return !isNaN(d)&&d>=start&&d<end});
+  const completed=items.length;
+  const words=items.reduce((a,h)=>a+(h.words||0),0);
+  const percent=target>0?Math.min(100,Math.round(completed/target*100)):0;
+  const totalMs=Math.max(1,end-start);
+  const inPeriod=now>=start&&now<end;
+  const timeRatio=clamp((now-start)/totalMs,0,1);
+  const expected=timeRatio*target;
+  const delta=Math.round((completed-expected)*10)/10;
+  const daysLeft=inPeriod?Math.max(1,Math.ceil((end-now)/86400000)):0;
+  let state='neutral',badge='Цель не задана';
+  if(target>0){
+    if(completed>=target){state='ok';badge='Цель выполнена ✓'}
+    else if(now>=end){state='warn';badge=`Не хватило ${target-completed}`}
+    else if(now<start){state='neutral';badge='Ещё не начался'}
+    else if(delta>=0.3){state='ok';badge=`+${fmtDec(delta)} к графику`}
+    else if(delta<=-0.3){state='warn';badge=`${fmtDec(delta)} от графика`}
+    else{state='neutral';badge='В графике'}
+  }
+  return{items,completed,target,words,percent,inPeriod,timeRatio,expected,delta,daysLeft,state,badge};
+}
+function calcMonthStreak(now=new Date()){
+  const set=new Set(G.history.map(h=>{const d=new Date(h.finishedAt);return isNaN(d)?null:monthKey(d.getFullYear(),d.getMonth())}).filter(Boolean));
+  let y=now.getFullYear(),m=now.getMonth(),streak=0;
+  if(!set.has(monthKey(y,m))){m--;if(m<0){m=11;y--}}
+  while(set.has(monthKey(y,m))){streak++;m--;if(m<0){m=11;y--}}
+  return streak;
+}
+function completeBook(meta,source='auto',finishedAt=null){
+  const entry={
+    id:'h_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),
+    bookId:meta.id,title:meta.title,author:meta.author||'',words:meta.total||0,
+    finishedAt:finishedAt||new Date().toISOString(),source
+  };
+  G.history.unshift(entry);saveGoals();
+  meta.completedAt=entry.finishedAt;meta.completedId=entry.id;
+  meta.completedCount=(meta.completedCount||0)+1;meta.autoSkip=false;
+  dbPutMeta(meta);
+  renderLibrary();renderGoals();
+  return entry;
+}
+function uncompleteBook(meta,fromUndo=false){
+  if(meta.completedId){
+    const idx=G.history.findIndex(h=>h.id===meta.completedId);
+    if(idx>=0)G.history.splice(idx,1);
+  }else{
+    const idx=G.history.findIndex(h=>h.bookId===meta.id);
+    if(idx>=0)G.history.splice(idx,1);
+  }
+  meta.completedAt=null;meta.completedId=null;
+  meta.completedCount=Math.max(0,(meta.completedCount||1)-1);
+  if(fromUndo)meta.autoSkip=true;
+  saveGoals();dbPutMeta(meta);
+  renderLibrary();renderGoals();
+}
+async function rereadBook(meta){
+  meta.chapter=0;meta.pos=0;meta.completedAt=null;meta.completedId=null;meta.autoSkip=false;meta.updated=Date.now();
+  await dbPutMeta(meta);
+  await openBook(meta.id);
+}
+function removeHistoryEntry(entryId){
+  const idx=G.history.findIndex(h=>h.id===entryId);if(idx<0)return;
+  const [removed]=G.history.splice(idx,1);saveGoals();
+  if(removed.bookId&&lib.has(removed.bookId)){
+    const m=lib.get(removed.bookId);
+    if(m.completedId===entryId){
+      const prev=G.history.find(h=>h.bookId===m.id);
+      m.completedId=prev?prev.id:null;m.completedAt=prev?prev.finishedAt:null;
+      m.completedCount=G.history.filter(h=>h.bookId===m.id).length;
+      dbPutMeta(m);
+    }
+  }
+  renderLibrary();renderGoals();
+}
+function checkAutoComplete(atBookEnd=false){
+  if(!cur||!S.autoComplete)return;
+  const m=cur.meta;
+  const ratio=bookDoneWords(m,index,pos)/(m.total||1);
+  const th=clamp(S.autoCompletePct||95,85,100)/100;
+  if(m.autoSkip){if(ratio<th-0.1){m.autoSkip=false;dbPutMeta(m)}return}
+  if(m.completedAt)return;
+  const minTicks=atBookEnd?1:Math.min(12,Math.max(1,Math.floor((m.total||1)*0.03)));
+  if(sessionTicks<minTicks)return;
+  if(!atBookEnd&&ratio<th)return;
+  completeBook(m,'auto');
+  const now=new Date(),y=now.getFullYear(),mo=now.getMonth();
+  const ys=calcPeriodStats(new Date(y,0,1),new Date(y+1,0,1),getYearTarget(y),now);
+  const ms=calcPeriodStats(new Date(y,mo,1),new Date(y,mo+1,1),getMonthTarget(y,mo),now);
+  const parts=[];
+  if(ys.target>0)parts.push(`Год: ${ys.completed}/${ys.target}`);
+  if(ms.target>0)parts.push(`${MONTHS_SHORT[mo]}: ${ms.completed}/${ms.target}`);
+  showToast(`✓ «${m.title}» засчитана!`+(parts.length?` ${parts.join(' · ')}`:''),[
+    {label:'Отменить',onClick:()=>uncompleteBook(m,true)},
+    {label:'К целям',primary:true,onClick:()=>showTab('goals')}
+  ],8000);
+}
+
 /* ───────── Отображение слова ───────── */
 function renderWordInto(el,w){
   el.className='word';el.replaceChildren();
@@ -264,7 +425,8 @@ function updateTimes(){
   const eta=new Date(Date.now()+rest);
   const hhmm=eta.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
   const sameDay=eta.toDateString()===new Date().toDateString();
-  $('bookInfo').textContent=`Книга: ${(pc*100).toFixed(1).replace('.',',')}% · ${doneWords.toLocaleString('ru-RU')} из ${total.toLocaleString('ru-RU')} слов`+(rest>60000?` · закончишь ${sameDay?'в':eta.toLocaleDateString('ru-RU',{day:'numeric',month:'short'})+' в'} ${hhmm}`:'');
+  const doneTag=cur.meta.completedAt?' · ✓ засчитана':'';
+  $('bookInfo').textContent=`Книга: ${(pc*100).toFixed(1).replace('.',',')}% · ${doneWords.toLocaleString('ru-RU')} из ${total.toLocaleString('ru-RU')} слов`+(rest>60000?` · закончишь ${sameDay?'в':eta.toLocaleDateString('ru-RU',{day:'numeric',month:'short'})+' в'} ${hhmm}`:'')+doneTag;
 }
 function draw(){
   const w=sec(),n=w.length;pos=clamp(pos,0,Math.max(0,n-1));
@@ -295,10 +457,11 @@ function showMsg(t){const el=$('word');el.className='word msg';el.textContent=t;
 function tick(){
   if(!playing)return;const w=sec();
   if(pos>=w.length-1)return chapterEnd();
-  pos++;draw();saveProgress(false);schedule();
+  pos++;sessionTicks++;draw();saveProgress(false);checkAutoComplete(false);schedule();
 }
 function chapterEnd(){
   const last=index>=cur.secs.length-1;
+  if(last)checkAutoComplete(true);
   if(last||!S.autoNext){stop();showMsg(last?'✓ Конец книги':'— конец главы —');return}
   showMsg('— конец главы —');
   clearTimeout(timer);
@@ -335,13 +498,13 @@ async function openBook(id){
   if(playing)stop();else saveProgress(true);
   const data=await dbGetData(id);
   if(!data){setStatus('Не нашла текст этой книги в памяти. Удали её и добавь заново.');return}
-  cur={meta,secs:data.sections};
+  cur={meta,secs:data.sections};sessionTicks=0;
   index=clamp(meta.chapter||0,0,cur.secs.length-1);pos=meta.pos||0;
   $('bookTitle').textContent=meta.title;fillChapters();
   S.last=id;setSpeed(meta.speed||S.speed||500);draw();renderLibrary();showTab('read');saveSettings();
 }
 function resetReader(){
-  cur=null;index=0;pos=0;$('bookTitle').textContent='Книга не выбрана';
+  cur=null;index=0;pos=0;sessionTicks=0;$('bookTitle').textContent='Книга не выбрана';
   $('chapters').replaceChildren(new Option('Сначала добавь книгу',''));$('chapters').disabled=true;
   $('seek').value=0;$('percent').textContent='0%';draw();
 }
@@ -355,8 +518,9 @@ async function importFiles(files){
       const r=await parseFile(f,t=>setStatus(pre+t));
       const id=`${f.name}|${f.size}|${f.lastModified}`,old=lib.get(id);
       const infos=r.sections.map(s=>({title:s.title,...stats(s.words)}));
-      const meta={id,title:r.title,author:r.author||'',fmt:r.fmt,added:Date.now(),updated:Date.now(),size:f.size,
-        sections:infos,total:infos.reduce((a,s)=>a+s.n,0),chapter:old?.chapter||0,pos:old?.pos||0,speed:old?.speed||0};
+      const meta={id,title:r.title,author:r.author||'',fmt:r.fmt,added:old?.added||Date.now(),updated:Date.now(),size:f.size,
+        sections:infos,total:infos.reduce((a,s)=>a+s.n,0),chapter:old?.chapter||0,pos:old?.pos||0,speed:old?.speed||0,
+        completedAt:old?.completedAt||null,completedId:old?.completedId||null,completedCount:old?.completedCount||0,autoSkip:false};
       await dbPutBook(meta,{id,sections:r.sections.map(s=>({title:s.title,words:s.words}))});
       last=id;ok++;
     }catch(e){console.error(e);setStatus(`Не получилось: «${f.name}» — ${e.message}`);await new Promise(r=>setTimeout(r,1800))}
@@ -373,31 +537,342 @@ function twoStep(btn,label,action){
 async function deleteBook(id){
   if(cur?.meta.id===id){stop();resetReader()}
   await dbDelete(id);if(S.last===id){S.last='';saveSettings()}
-  renderLibrary();setStatus('Книга удалена.');
+  renderLibrary();setStatus('Книга удалена из библиотеки (история целей сохранена).');
+}
+function renderLibGoalStrip(){
+  const el=$('libGoalStrip');if(!el)return;
+  const now=new Date(),y=now.getFullYear(),m=now.getMonth();
+  const ys=calcPeriodStats(new Date(y,0,1),new Date(y+1,0,1),getYearTarget(y),now);
+  const ms=calcPeriodStats(new Date(y,m,1),new Date(y,m+1,1),getMonthTarget(y,m),now);
+  const yt=ys.target>0?`${ys.completed} / ${ys.target}`:`${ys.completed}`;
+  const mt=ms.target>0?`${MONTHS_SHORT[m]}: ${ms.completed}/${ms.target}`:`${MONTHS_SHORT[m]}: ${ms.completed}`;
+  el.replaceChildren();
+  const top=document.createElement('div');top.className='goalstrip-top';
+  const left=document.createElement('div');
+  const b=document.createElement('strong');b.textContent=`Цель ${y}: ${yt}`;
+  const sub=document.createElement('span');sub.className='small';sub.textContent=`  ·  ${mt}`;
+  left.append(b,sub);
+  const right=document.createElement('span');right.className='badge '+ys.state;
+  right.textContent=ys.target>0?`${ys.percent}% →`:'Цели →';
+  top.append(left,right);
+  const bar=document.createElement('div');bar.className='bookbar'+(ys.state==='ok'&&ys.completed>=ys.target?' done':'');
+  const fill=document.createElement('i');fill.style.width=(ys.target>0?ys.percent:0)+'%';
+  bar.append(fill);
+  el.append(top,bar);
 }
 function renderLibrary(){
+  renderLibGoalStrip();
   const box=$('libList');box.replaceChildren();
-  const books=[...lib.values()].sort((a,b)=>b.updated-a.updated);
-  $('wipeAll').style.display=books.length?'block':'none';
-  if(!books.length){const p=document.createElement('div');p.className='hint';p.textContent='Пока пусто. Нажми «Добавить книги».';box.append(p);return}
+  const allBooks=[...lib.values()].sort((a,b)=>b.updated-a.updated);
+  $('wipeAll').style.display=allBooks.length?'block':'none';
+  $('libFilter').style.display=allBooks.length?'flex':'none';
+  if(allBooks.length){
+    const cntReading=allBooks.filter(b=>!b.completedAt).length;
+    const cntDone=allBooks.length-cntReading;
+    $('libFilter').querySelectorAll('button').forEach(b=>{
+      const f=b.dataset.filter;b.classList.toggle('on',f===libFilter);
+      b.textContent=f==='all'?`Все (${allBooks.length})`:f==='reading'?`Читаю (${cntReading})`:`Прочитаны (${cntDone})`;
+    });
+  }
+  const books=allBooks.filter(b=>libFilter==='all'?true:libFilter==='done'?!!b.completedAt:!b.completedAt);
+  if(!allBooks.length){const p=document.createElement('div');p.className='hint';p.textContent='Пока пусто. Нажми «Добавить книги».';box.append(p);return}
+  if(!books.length){const p=document.createElement('div');p.className='hint';p.textContent=libFilter==='done'?'Пока нет прочитанных книг в библиотеке.':'Все книги в библиотеке уже прочитаны!';box.append(p);return}
   for(const m of books){
-    const card=document.createElement('div');card.className='book'+(cur?.meta.id===m.id?' activebook':'');
-    let before=0;for(let j=0;j<(m.chapter||0);j++)before+=m.sections[j].n;
-    const done=clamp((before+(m.pos||0)+1)/m.total,0,1),sp=m.speed||S.speed||500;
+    const isDone=!!m.completedAt;
+    const card=document.createElement('div');
+    card.className='book'+(cur?.meta.id===m.id?' activebook':'')+(isDone?' donebook':'');
+    const doneWords=bookDoneWords(m),done=clamp(doneWords/m.total,0,1),sp=m.speed||S.speed||500;
     let ms=0;m.sections.forEach((s,j)=>{if(j>=(m.chapter||0)){const n=j===(m.chapter||0)?Math.max(0,s.n-(m.pos||0)-1):s.n;ms+=n*(60000/sp)*mult(s)}});
-    const h=document.createElement('h3');h.textContent=m.title;
+    const head=document.createElement('div');head.className='bookhead';
+    const h=document.createElement('h3');h.textContent=m.title;head.append(h);
+    if(isDone){const bd=document.createElement('span');bd.className='badge ok';bd.textContent='✓ '+fmtShortDate(m.completedAt);head.append(bd)}
     const meta=document.createElement('div');meta.className='meta';
-    meta.textContent=[m.author,m.fmt,`${m.total.toLocaleString('ru-RU')} слов`,`${(done*100).toFixed(0)}% прочитано`,`осталось ≈ ${fmtDur(ms)} при ${sp} сл/мин`].filter(Boolean).join(' · ');
-    const bar=document.createElement('div');bar.className='bookbar';const fill=document.createElement('i');fill.style.width=(done*100)+'%';bar.append(fill);
+    meta.textContent=[m.author,m.fmt,`${m.total.toLocaleString('ru-RU')} слов`,isDone?'Прочитана':`${(done*100).toFixed(0)}% прочитано`,!isDone&&`осталось ≈ ${fmtDur(ms)} при ${sp} сл/мин`].filter(Boolean).join(' · ');
+    const bar=document.createElement('div');bar.className='bookbar'+(isDone?' done':'');
+    const fill=document.createElement('i');fill.style.width=(isDone?100:done*100)+'%';bar.append(fill);
     const acts=document.createElement('div');acts.className='acts';
-    const read=document.createElement('button');read.className='primary';read.textContent=cur?.meta.id===m.id?'Продолжить':'Читать';read.onclick=()=>openBook(m.id);
-    const del=document.createElement('button');del.className='danger';del.textContent='Удалить';twoStep(del,'Точно удалить?',()=>deleteBook(m.id));
-    acts.append(read,del);card.append(h,meta,bar,acts);box.append(card);
+    if(isDone){
+      const re=document.createElement('button');re.className='primary';re.textContent='↻ Перечитать';re.onclick=()=>rereadBook(m);
+      const un=document.createElement('button');un.textContent='Снять отметку';un.onclick=()=>{uncompleteBook(m,false);showToast(`Отметка снята с «${m.title}»`,[],3000)};
+      const del=document.createElement('button');del.className='danger';del.textContent='Удалить';twoStep(del,'Точно удалить?',()=>deleteBook(m.id));
+      acts.append(re,un,del);
+    }else{
+      const read=document.createElement('button');read.className='primary';read.textContent=cur?.meta.id===m.id?'Продолжить':'Читать';read.onclick=()=>openBook(m.id);
+      const mark=document.createElement('button');mark.textContent='✓ Прочитана';mark.onclick=()=>{
+        completeBook(m,'manual');
+        showToast(`✓ «${m.title}» добавлена в цели!`,[{label:'Отменить',onClick:()=>uncompleteBook(m,false)},{label:'К целям',primary:true,onClick:()=>showTab('goals')}],5000);
+      };
+      const del=document.createElement('button');del.className='danger';del.textContent='Удалить';twoStep(del,'Точно удалить?',()=>deleteBook(m.id));
+      acts.append(read,mark,del);
+    }
+    card.append(head,meta,bar,acts);box.append(card);
   }
 }
 
+/* ───────── Экран целей (UI) ───────── */
+function makeRing(completed,target,percent,ok){
+  const r=34,C=2*Math.PI*r,off=target>0?C*(1-percent/100):C;
+  const wrap=document.createElement('div');wrap.className='ringbox';
+  wrap.innerHTML=`<svg viewBox="0 0 84 84"><circle class="ring-bg" cx="42" cy="42" r="${r}"/><circle class="ring-fg${ok?' ok':''}" cx="42" cy="42" r="${r}" stroke-dasharray="${C.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"/></svg><div class="ring-text"><b>${completed}${target>0?'/'+target:''}</b><span>${target>0?percent+'%':'без цели'}</span></div>`;
+  return wrap;
+}
+function makeGoalBar(st,footLeft,footRight){
+  const wrap=document.createElement('div');wrap.className='goalbar-wrap';
+  const bar=document.createElement('div');bar.className='goalbar';
+  const fill=document.createElement('div');fill.className='goalbar-fill'+(st.completed>=st.target&&st.target>0?' ok':'');
+  fill.style.width=(st.target>0?st.percent:0)+'%';
+  bar.append(fill);
+  if(st.inPeriod&&st.target>0){
+    const mk=document.createElement('div');mk.className='today-mark';
+    mk.style.left=(st.timeRatio*100).toFixed(1)+'%';
+    mk.title='Сегодня';
+    bar.append(mk);
+  }
+  const foot=document.createElement('div');foot.className='goalbar-foot';
+  const l=document.createElement('span');l.textContent=footLeft;
+  const r=document.createElement('span');r.textContent=footRight;
+  foot.append(l,r);
+  wrap.append(bar,foot);
+  return wrap;
+}
+function makePrimaryGoalCard({title,sub,stats:st,onSet,extraBtn}){
+  const card=document.createElement('div');card.className='goalcard';
+  const head=document.createElement('div');head.className='goalcard-head';
+  const titleWrap=document.createElement('div');
+  const t=document.createElement('div');t.className='goalcard-title';t.textContent=title;
+  const s=document.createElement('div');s.className='small';s.textContent=sub;
+  titleWrap.append(t,s);
+  head.append(titleWrap);
+  if(extraBtn)head.append(extraBtn);
+  else{const b=document.createElement('span');b.className='badge '+st.state;b.textContent=st.badge;head.append(b)}
+
+  const body=document.createElement('div');body.className='goalcard-body';
+  body.append(makeRing(st.completed,st.target,st.percent,st.target>0&&st.completed>=st.target));
+  const meta=document.createElement('div');meta.className='goalmeta';
+  if(extraBtn){const b=document.createElement('span');b.className='badge '+st.state;b.style.width='fit-content';b.textContent=st.badge;meta.append(b)}
+  const step=document.createElement('div');step.className='stepper';
+  const minus=document.createElement('button');minus.textContent='−';minus.setAttribute('aria-label','Уменьшить цель');minus.onclick=()=>onSet(st.target-1);
+  const inp=document.createElement('input');inp.className='step-inp';inp.type='number';inp.min='0';inp.max='500';inp.value=st.target;inp.setAttribute('aria-label','Цель книг');
+  inp.onchange=()=>onSet(parseInt(inp.value,10)||0);
+  const plus=document.createElement('button');plus.textContent='+';plus.setAttribute('aria-label','Увеличить цель');plus.onclick=()=>onSet(st.target+1);
+  step.append(minus,inp,plus);
+  const info=document.createElement('div');info.className='small';
+  if(st.target<=0)info.textContent='Нажми +, чтобы задать цель';
+  else if(st.completed>=st.target)info.textContent=`Прочитано ${st.completed} ${decl(st.completed,['книга','книги','книг'])}!`;
+  else{
+    const left=st.target-st.completed;
+    info.textContent=`Осталось ${left} ${decl(left,['книга','книги','книг'])}`+(st.inPeriod?` · ${st.daysLeft} ${decl(st.daysLeft,['день','дня','дней'])}`:'');
+  }
+  meta.append(step,info);
+  body.append(meta);
+
+  const fl=st.inPeriod&&st.target>0?`Риска — сегодня (${Math.round(st.timeRatio*100)}% срока)`:(st.words?`${fmtWords(st.words)} слов`:'Период завершён / впереди');
+  const fr=st.words&&st.inPeriod?`${fmtWords(st.words)} слов`:'';
+  card.append(head,body,makeGoalBar(st,fl,fr));
+  return card;
+}
+function renderGoals(){
+  const now=new Date(),curY=now.getFullYear(),curM=now.getMonth();
+  $('goalYearLabel').textContent=viewYear;
+
+  const yStart=new Date(viewYear,0,1),yEnd=new Date(viewYear+1,0,1);
+  const ys=calcPeriodStats(yStart,yEnd,getYearTarget(viewYear),now);
+  const mStart=new Date(viewYear,viewMonth,1),mEnd=new Date(viewYear,viewMonth+1,1);
+  const ms=calcPeriodStats(mStart,mEnd,getMonthTarget(viewYear,viewMonth),now);
+
+  // Главные карточки: Год и Месяц
+  const prim=$('goalsPrimary');prim.replaceChildren();
+  prim.append(makePrimaryGoalCard({
+    title:`${viewYear} год`,
+    sub:ys.target>0?`~${fmtDec((ys.target/12).toFixed(1))} кн./мес`:'Годовая цель',
+    stats:ys,
+    onSet:v=>{setYearTarget(viewYear,v);renderGoals();renderLibGoalStrip()}
+  }));
+  let snapBtn=null;
+  if(viewYear===curY&&viewMonth!==curM){
+    snapBtn=document.createElement('button');snapBtn.className='mini';snapBtn.textContent=MONTHS_SHORT[curM];
+    snapBtn.onclick=()=>{viewMonth=curM;renderGoals()};
+  }
+  prim.append(makePrimaryGoalCard({
+    title:`${MONTHS_NOM[viewMonth]}`,
+    sub:`Месячная цель · ${viewYear}`,
+    stats:ms,
+    extraBtn:snapBtn,
+    onSet:v=>{setMonthTarget(viewYear,viewMonth,v);renderGoals();renderLibGoalStrip()}
+  }));
+
+  // 12-месячный столбчатый график
+  const chart=$('monthChart');chart.replaceChildren();
+  const counts=Array(12).fill(0);
+  for(const h of ys.items){const d=new Date(h.finishedAt);counts[d.getMonth()]++}
+  const mDefTarget=getMonthTarget(viewYear,viewMonth);
+  const maxVal=Math.max(1,...counts,mDefTarget);
+  for(let m=0;m<12;m++){
+    const c=counts[m],mt=getMonthTarget(viewYear,m);
+    const col=document.createElement('div');
+    col.className='barcol'+(c>0?' has':'')+(mt>0&&c>=mt?' met':'')+(m===viewMonth?' selected':'')+(viewYear===curY&&m===curM?' now':'');
+    col.onclick=()=>{viewMonth=m;renderGoals()};
+    const v=document.createElement('div');v.className='bval'+(c?'':' zero');v.textContent=c||'0';
+    const track=document.createElement('div');track.className='btrack';
+    const fill=document.createElement('div');fill.className='bfill';
+    fill.style.height=(c>0?Math.max(10,Math.round(c/maxVal*100)):5)+'%';
+    track.append(fill);
+    const lbl=document.createElement('div');lbl.className='blbl';lbl.textContent=MONTHS_SHORT[m];
+    col.append(v,track,lbl);chart.append(col);
+  }
+  if(mDefTarget>0&&mDefTarget<=maxVal){
+    const line=document.createElement('div');line.className='chart-target-line';
+    line.style.bottom=`${(19+(mDefTarget/maxVal)*71).toFixed(1)}px`;
+    chart.append(line);
+  }
+  $('chartHint').textContent=`Выбран: ${MONTHS_NOM[viewMonth]}`;
+  $('chartLegend').textContent=`Всего за ${viewYear}: ${ys.completed} ${decl(ys.completed,['книга','книги','книг'])} · Лучший месяц: ${Math.max(...counts)}`;
+
+  // 3 сводные плитки
+  const statsBox=$('goalStats');statsBox.replaceChildren();
+  const streak=calcMonthStreak(now);
+  const tiles=[
+    {lbl:`За ${viewYear} год`,val:`${ys.completed} ${decl(ys.completed,['кн.','кн.','кн.'])}`},
+    {lbl:'Слов за год',val:fmtWords(ys.words)},
+    {lbl:'Серия месяцев',val:`${streak} ${decl(streak,['мес.','мес.','мес.'])}`}
+  ];
+  for(const tl of tiles){
+    const d=document.createElement('div');
+    d.innerHTML=`<span class="small">${tl.lbl}</span><b>${tl.val}</b>`;
+    statsBox.append(d);
+  }
+
+  // Другие цели
+  const cBox=$('customGoalsList');cBox.replaceChildren();
+  if(!G.customGoals.length){
+    const p=document.createElement('div');p.className='hint';p.style.marginTop='4px';
+    p.textContent='Можно добавить цель на неделю, квартал или любой период — прочитанные книги попадут туда автоматически.';
+    cBox.append(p);
+  }else{
+    for(const cg of G.customGoals){
+      const sDate=parseYMD(cg.startDate),eDate=parseYMD(cg.endDate);
+      if(!sDate||!eDate)continue;
+      const eExcl=new Date(eDate.getFullYear(),eDate.getMonth(),eDate.getDate()+1);
+      const st=calcPeriodStats(sDate,eExcl,cg.target,now);
+      const el=document.createElement('div');el.className='cgoal';
+      const head=document.createElement('div');head.className='cgoal-head';
+      const left=document.createElement('div');
+      const tt=document.createElement('div');tt.className='cgoal-title';tt.textContent=cg.title;
+      const dt=document.createElement('div');dt.className='small';
+      dt.textContent=`${fmtShortDate(sDate.toISOString())} — ${fmtShortDate(eDate.toISOString())} · ${st.completed} из ${st.target}`;
+      left.append(tt,dt);
+      const right=document.createElement('div');right.style.display='flex';right.style.gap='6px';right.style.alignItems='center';
+      const bd=document.createElement('span');bd.className='badge '+st.state;bd.textContent=st.badge;
+      const del=document.createElement('button');del.className='danger cgoal-del';del.textContent='×';
+      twoStep(del,'Удалить?',()=>{G.customGoals=G.customGoals.filter(x=>x.id!==cg.id);saveGoals();renderGoals()});
+      right.append(bd,del);head.append(left,right);
+      el.append(head,makeGoalBar(st,`${st.percent}%`,st.inPeriod?`осталось ${st.daysLeft} дн.`:''));
+      cBox.append(el);
+    }
+  }
+
+  // Полка прочитанных книг
+  $('shelfScope').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.scope===shelfScope));
+  let list=G.history;
+  if(shelfScope==='year')list=ys.items;
+  else if(shelfScope==='month')list=ms.items;
+  list=[...list].sort((a,b)=>new Date(b.finishedAt)-new Date(a.finishedAt));
+  $('finishedCount').textContent=list.length;
+  const fBox=$('finishedList');fBox.replaceChildren();
+  if(!list.length){
+    const p=document.createElement('div');p.className='hint';p.style.marginTop='4px';
+    p.textContent=shelfScope==='month'?`В месяце «${MONTHS_NOM[viewMonth]}» пока нет прочитанных книг.`:shelfScope==='year'?`В ${viewYear} году пока нет прочитанных книг. Дочитай книгу в читалке или добавь вручную.`:'Здесь появятся все прочитанные книги.';
+    fBox.append(p);
+  }else{
+    for(const h of list){
+      const row=document.createElement('div');row.className='fitem';
+      const main=document.createElement('div');main.className='fitem-main';
+      const tt=document.createElement('div');tt.className='fitem-title';tt.textContent=h.title;
+      const mt=document.createElement('div');mt.className='fitem-meta';
+      const parts=[h.author,fmtShortDate(h.finishedAt),h.words?fmtWords(h.words)+' слов':''].filter(Boolean);
+      mt.textContent=parts.join(' · ');
+      const tag=document.createElement('span');tag.className='badge '+(h.source==='auto'?'ok':'neutral');
+      tag.textContent=h.source==='auto'?'RSVP':'Вручную';
+      mt.append(tag);
+      main.append(tt,mt);
+      const del=document.createElement('button');del.className='danger cgoal-del';del.textContent='×';
+      twoStep(del,'Убрать?',()=>removeHistoryEntry(h.id));
+      row.append(main,del);fBox.append(row);
+    }
+  }
+}
+
+/* ───────── Формы создания целей и ручного добавления ───────── */
+function syncGoalFormVisibility(){
+  const t=$('gType').value;
+  $('gQuarterWrap').style.display=t==='quarter'?'block':'none';
+  $('gMonthWrap').style.display=t==='month'?'block':'none';
+  $('gDatesWrap').style.display=t==='custom'?'flex':'none';
+}
+function initGoalForms(){
+  const gm=$('gMonth');gm.replaceChildren();
+  MONTHS_NOM.forEach((n,i)=>gm.add(new Option(n,i)));
+  const now=new Date();
+  gm.value=now.getMonth();
+  $('gQuarter').value=Math.floor(now.getMonth()/3);
+  const wk=currentWeekRange(now);
+  $('gStart').value=wk.start;$('gEnd').value=wk.end;
+  $('mDate').value=toYMD(now);
+  syncGoalFormVisibility();
+
+  $('gType').addEventListener('change',syncGoalFormVisibility);
+  $('toggleAddGoal').onclick=()=>{
+    const f=$('addGoalForm'),open=f.style.display==='none';
+    f.style.display=open?'block':'none';
+    if(open){const w=currentWeekRange();$('gStart').value=w.start;$('gEnd').value=w.end;$('gTitle').value='';syncGoalFormVisibility()}
+  };
+  $('cancelGoalBtn').onclick=()=>{$('addGoalForm').style.display='none'};
+  $('saveGoalBtn').onclick=()=>{
+    const type=$('gType').value,target=clamp(parseInt($('gTarget').value,10)||1,1,365);
+    let startDate='',endDate='',title=$('gTitle').value.trim();
+    if(type==='week'){
+      const w=currentWeekRange();startDate=w.start;endDate=w.end;
+      if(!title)title='Недельная цель';
+    }else if(type==='quarter'){
+      const q=parseInt($('gQuarter').value,10)||0;
+      startDate=toYMD(new Date(viewYear,q*3,1));endDate=toYMD(new Date(viewYear,q*3+3,0));
+      if(!title)title=`${['I','II','III','IV'][q]} квартал ${viewYear}`;
+    }else if(type==='month'){
+      const m=parseInt($('gMonth').value,10)||0;
+      startDate=toYMD(new Date(viewYear,m,1));endDate=toYMD(new Date(viewYear,m+1,0));
+      if(!title)title=`${MONTHS_NOM[m]} ${viewYear}`;
+    }else{
+      startDate=$('gStart').value;endDate=$('gEnd').value;
+      if(!startDate||!endDate||startDate>endDate){showToast('Проверь даты начала и конца цели',[],3000);return}
+      if(!title)title='Свой период';
+    }
+    G.customGoals.unshift({id:'g_'+Date.now(),type,title,target,startDate,endDate});
+    saveGoals();$('addGoalForm').style.display='none';renderGoals();
+    showToast(`Цель «${title}» добавлена`,[],2500);
+  };
+
+  $('toggleAddManual').onclick=()=>{
+    const f=$('addManualForm'),open=f.style.display==='none';
+    f.style.display=open?'block':'none';
+    if(open){$('mTitle').value='';$('mAuthor').value='';$('mDate').value=toYMD(new Date());$('mTitle').focus()}
+  };
+  $('cancelManualBtn').onclick=()=>{$('addManualForm').style.display='none'};
+  $('saveManualBtn').onclick=()=>{
+    const title=$('mTitle').value.trim();
+    if(!title){showToast('Введи название книги',[],2500);$('mTitle').focus();return}
+    const author=$('mAuthor').value.trim();
+    const d=parseYMD($('mDate').value)||new Date();
+    const iso=new Date(d.getFullYear(),d.getMonth(),d.getDate(),12,0,0).toISOString();
+    G.history.unshift({id:'h_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),bookId:null,title,author,words:0,finishedAt:iso,source:'manual'});
+    saveGoals();$('addManualForm').style.display='none';
+    viewYear=d.getFullYear();viewMonth=d.getMonth();
+    renderGoals();renderLibGoalStrip();
+    showToast(`✓ «${title}» добавлена в прочитанные`,[],3000);
+  };
+}
+
 /* ───────── Настройки в UI ───────── */
-const fmtOut={fontSize:v=>v+' px',hlSat:v=>v+'%',hlHue:v=>v+'°',hlFade:v=>v?v+' мс':'выкл',sentMult:v=>'×'+(+v).toFixed(1),commaMult:v=>'×'+(+v).toFixed(1)};
+const fmtOut={fontSize:v=>v+' px',hlSat:v=>v+'%',hlHue:v=>v+'°',hlFade:v=>v?v+' мс':'выкл',sentMult:v=>'×'+(+v).toFixed(1),commaMult:v=>'×'+(+v).toFixed(1),autoCompletePct:v=>v+'%'};
 function applySettings(){
   const dark=S.theme!=='light',r=document.documentElement;
   r.dataset.theme=S.theme;$('themeColor').content=dark?'#111318':'#f4f3ee';$('themeBtn').textContent=dark?'☾':'☀';
@@ -427,26 +902,31 @@ async function storageInfo(){
 function showTab(t){
   document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id==='view-'+t));
   document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab===t));
-  if(t==='lib')renderLibrary();if(t==='set')storageInfo();if(t==='read')setTimeout(()=>cur&&draw(),0);
+  if(t==='lib')renderLibrary();if(t==='goals')renderGoals();if(t==='set')storageInfo();if(t==='read')setTimeout(()=>cur&&draw(),0);
 }
 function bind(){
   document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
+  $('libGoalStrip').onclick=()=>showTab('goals');
+  $('libFilter').querySelectorAll('button').forEach(b=>b.onclick=()=>{libFilter=b.dataset.filter;renderLibrary()});
+  $('shelfScope').querySelectorAll('button').forEach(b=>b.onclick=()=>{shelfScope=b.dataset.scope;renderGoals()});
+  $('yearPrev').onclick=()=>{viewYear--;renderGoals()};
+  $('yearNext').onclick=()=>{viewYear++;renderGoals()};
   $('play').onclick=play;$('stage').onclick=play;$('preview').onclick=()=>renderWordInto($('preview'),'Пример');
   $('back').onclick=()=>jump(-10);$('forward').onclick=()=>jump(10);
   $('prevSent').onclick=()=>jumpSentence(-1);$('nextSent').onclick=()=>jumpSentence(1);
-  $('seek').addEventListener('input',()=>{const n=sec().length;pos=Math.round(+$('seek').value/1000*Math.max(0,n-1));draw();saveProgress(false);if(playing){nextAt=performance.now();schedule()}});
-  $('chapters').addEventListener('change',()=>{const was=playing;if(was)stop();index=+$('chapters').value;pos=0;draw();saveProgress(true);if(was)play()});
+  $('seek').addEventListener('input',()=>{sessionTicks=0;const n=sec().length;pos=Math.round(+$('seek').value/1000*Math.max(0,n-1));draw();saveProgress(false);if(playing){nextAt=performance.now();schedule()}});
+  $('chapters').addEventListener('change',()=>{sessionTicks=0;const was=playing;if(was)stop();index=+$('chapters').value;pos=0;draw();saveProgress(true);if(was)play()});
   $('spdMinus').onclick=()=>setSpeed(wpm-25);$('spdPlus').onclick=()=>setSpeed(wpm+25);
   $('spdRange').addEventListener('input',()=>setSpeed(+$('spdRange').value));
   for(const s of speeds){const b=document.createElement('button');b.textContent=s;b.dataset.speed=s;b.onclick=()=>setSpeed(s);$('speeds').append(b)}
   $('file').addEventListener('change',ev=>{const fs=[...ev.target.files];ev.target.value='';if(fs.length)importFiles(fs)});
-  twoStep($('wipeAll'),'Точно удалить ВСЕ книги?',async()=>{stop();for(const id of [...lib.keys()])await dbDelete(id);resetReader();S.last='';saveSettings();renderLibrary();setStatus('Библиотека очищена.')});
+  twoStep($('wipeAll'),'Точно удалить ВСЕ книги?',async()=>{stop();for(const id of [...lib.keys()])await dbDelete(id);resetReader();S.last='';saveSettings();renderLibrary();setStatus('Библиотека очищена (история целей сохранена).')});
   $('persistBtn').onclick=async()=>{try{const ok=navigator.storage?.persist?await navigator.storage.persist():false;$('storageInfo').textContent=ok?'Хранилище закреплено ✓':'Браузер не дал закрепить. Книги всё равно лежат в приложении; не удаляй иконку с экрана «Домой».'}catch(e){}setTimeout(storageInfo,2500)};
   document.addEventListener('visibilitychange',()=>{if(document.hidden)saveProgress(true);else if(playing)lockScreen(true)});
   window.addEventListener('pagehide',()=>saveProgress(true));
   window.addEventListener('resize',()=>cur&&fitWord());
-  document.addEventListener('keydown',e=>{if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)&&e.code!=='Space'){return}
-    if(e.code==='Space'&&!/INPUT|SELECT/.test(e.target.tagName)){e.preventDefault();play()}
+  document.addEventListener('keydown',e=>{if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)){return}
+    if(e.code==='Space'){e.preventDefault();play()}
     else if(e.code==='ArrowLeft')jump(-10);else if(e.code==='ArrowRight')jump(10);
     else if(e.code==='ArrowUp')setSpeed(wpm+25);else if(e.code==='ArrowDown')setSpeed(wpm-25)});
 }
@@ -454,13 +934,13 @@ function bind(){
 /* ───────── Старт ───────── */
 (async()=>{
   $('ver').textContent=VERSION;
-  bind();bindSettings();applySettings();setSpeed(S.speed||500);draw();
+  initGoalForms();bind();bindSettings();applySettings();setSpeed(S.speed||500);draw();
   try{db=await openDB();const all=await tx('meta','readonly',m=>m.getAll());(all||[]).forEach(m=>lib.set(m.id,m))}
   catch(e){db=null;setStatus('Постоянное хранилище недоступно: книги пропадут после закрытия приложения.')}
-  renderLibrary();
+  renderLibrary();renderGoals();
   if(S.last&&lib.has(S.last))await openBook(S.last);
   else if(!lib.size)showTab('lib');
   if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
-  window.__rsvp={importFiles,parseFile,lib:()=>lib,state:()=>({index,pos,wpm,playing,S})}; // для отладки
+  window.__rsvp={importFiles,parseFile,lib:()=>lib,goals:()=>G,state:()=>({index,pos,wpm,playing,S})}; // для отладки
 })();
 })();
