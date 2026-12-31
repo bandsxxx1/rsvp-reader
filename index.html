@@ -70,12 +70,134 @@
   <!-- БИБЛИОТЕКА -->
   <section class="view" id="view-lib">
     <header class="top"><div class="titlebox"><div class="tag">LIBRARY</div><div class="booktitle">Мои книги</div></div></header>
+
+    <button class="goalstrip" id="libGoalStrip" type="button" aria-label="Открыть цели чтения"></button>
+
     <label class="btn primary wide" for="file">＋ Добавить книги</label>
     <input type="file" id="file" multiple style="display:none">
     <div class="hint">EPUB, FB2 (и .fb2.zip), TXT, DOCX, PDF с текстом, HTML. Можно выбрать сразу несколько файлов. Книги хранятся прямо на телефоне и работают без интернета.</div>
     <div class="status" id="status"></div>
+
+    <div class="seg libfilter" id="libFilter" style="display:none">
+      <button data-filter="all" class="on">Все</button>
+      <button data-filter="reading">Читаю</button>
+      <button data-filter="done">Прочитаны</button>
+    </div>
+
     <div id="libList"></div>
     <button class="btn danger wide" id="wipeAll" style="display:none">Удалить все книги</button>
+  </section>
+
+  <!-- ЦЕЛИ -->
+  <section class="view" id="view-goals">
+    <header class="top">
+      <div class="titlebox">
+        <div class="tag">READING GOALS</div>
+        <div class="booktitle">Цели чтения</div>
+      </div>
+      <div class="yearnav">
+        <button class="iconbtn sm" id="yearPrev" aria-label="Предыдущий год">‹</button>
+        <strong id="goalYearLabel">2026</strong>
+        <button class="iconbtn sm" id="yearNext" aria-label="Следующий год">›</button>
+      </div>
+    </header>
+
+    <div class="goals-grid" id="goalsPrimary"></div>
+
+    <div class="card">
+      <div class="row">
+        <div class="cardtitle" style="margin:0">Прогресс по месяцам</div>
+        <span class="small" id="chartHint">нажми на месяц</span>
+      </div>
+      <div class="barchart" id="monthChart"></div>
+      <div class="chart-legend" id="chartLegend"></div>
+    </div>
+
+    <div class="statgrid" id="goalStats"></div>
+
+    <div class="card">
+      <div class="row" style="margin-bottom:10px">
+        <div class="cardtitle" style="margin:0">Другие цели</div>
+        <button class="mini" id="toggleAddGoal">＋ Добавить</button>
+      </div>
+
+      <div class="subform" id="addGoalForm" style="display:none">
+        <label class="ctl" style="margin-top:0">Период
+          <select id="gType">
+            <option value="week">Текущая неделя (Пн–Вс)</option>
+            <option value="quarter">Квартал</option>
+            <option value="month">Конкретный месяц</option>
+            <option value="custom">Свой период (даты)</option>
+          </select>
+        </label>
+        <div id="gQuarterWrap" style="display:none">
+          <label class="ctl">Какой квартал
+            <select id="gQuarter">
+              <option value="0">I квартал (Янв–Мар)</option>
+              <option value="1">II квартал (Апр–Июн)</option>
+              <option value="2">III квартал (Июл–Сен)</option>
+              <option value="3">IV квартал (Окт–Дек)</option>
+            </select>
+          </label>
+        </div>
+        <div id="gMonthWrap" style="display:none">
+          <label class="ctl">Месяц
+            <select id="gMonth"></select>
+          </label>
+        </div>
+        <div id="gDatesWrap" class="formrow" style="display:none">
+          <label class="ctl">С <input class="inp" type="date" id="gStart"></label>
+          <label class="ctl">По <input class="inp" type="date" id="gEnd"></label>
+        </div>
+        <div class="formrow">
+          <label class="ctl" style="flex:2">Название (необязательно)
+            <input class="inp" type="text" id="gTitle" placeholder="Например: Лето без телефона" maxlength="60">
+          </label>
+          <label class="ctl" style="flex:1">Книг
+            <input class="inp" type="number" id="gTarget" min="1" max="365" value="2">
+          </label>
+        </div>
+        <div class="formacts">
+          <button class="primary" id="saveGoalBtn" type="button">Сохранить цель</button>
+          <button id="cancelGoalBtn" type="button">Отмена</button>
+        </div>
+      </div>
+
+      <div id="customGoalsList"></div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="margin-bottom:10px">
+        <div class="cardtitle" style="margin:0">Прочитанные книги <span class="pill" id="finishedCount">0</span></div>
+        <button class="mini" id="toggleAddManual">＋ Вручную</button>
+      </div>
+
+      <div class="subform" id="addManualForm" style="display:none">
+        <label class="ctl" style="margin-top:0">Название книги
+          <input class="inp" type="text" id="mTitle" placeholder="Название" maxlength="140">
+        </label>
+        <div class="formrow">
+          <label class="ctl" style="flex:1.2">Автор
+            <input class="inp" type="text" id="mAuthor" placeholder="Необязательно" maxlength="100">
+          </label>
+          <label class="ctl" style="flex:1">Дата прочтения
+            <input class="inp" type="date" id="mDate">
+          </label>
+        </div>
+        <div class="formacts">
+          <button class="primary" id="saveManualBtn" type="button">Добавить в прочитанные</button>
+          <button id="cancelManualBtn" type="button">Отмена</button>
+        </div>
+      </div>
+
+      <div class="seg shelfseg" id="shelfScope">
+        <button data-scope="year" class="on">За год</button>
+        <button data-scope="month">За месяц</button>
+        <button data-scope="all">За всё время</button>
+      </div>
+
+      <div id="finishedList"></div>
+    </div>
   </section>
 
   <!-- НАСТРОЙКИ -->
@@ -120,18 +242,32 @@
     </div>
 
     <div class="card">
+      <div class="cardtitle">Цели и автозачёт книг</div>
+      <label class="check"><input type="checkbox" data-k="autoComplete"> Автоматически засчитывать книгу при дочитывании</label>
+      <label class="ctl">Порог автозачёта <output data-o="autoCompletePct"></output>
+        <input class="range" type="range" data-k="autoCompletePct" min="85" max="100" step="1"></label>
+      <div class="hint">Когда во время чтения пройдено столько процентов книги (или достигнут конец последней главы), она сама уходит в прочитанные и сразу учитывается в целях. Порог 95% удобен, если в конце файла висят сноски и примечания.</div>
+    </div>
+
+    <div class="card">
       <div class="cardtitle">Прочее</div>
       <label class="check"><input type="checkbox" data-k="wakeLock"> Не гасить экран во время чтения</label>
       <button class="btn wide" id="persistBtn">Закрепить хранилище (чтобы iOS не чистил книги)</button>
       <div class="hint" id="storageInfo"></div>
     </div>
-    <div class="footer">Версия <span id="ver"></span>. Всё работает офлайн: книги, прогресс и скорость лежат в памяти этого приложения на телефоне.</div>
+    <div class="footer">Версия <span id="ver"></span>. Всё работает офлайн: книги, цели, прогресс и скорость лежат в памяти этого приложения на телефоне.</div>
   </section>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite">
+  <div class="toast-text" id="toastText"></div>
+  <div class="toast-acts" id="toastActs"></div>
 </div>
 
 <nav class="tabs">
   <button data-tab="read" class="active"><i>◉</i>Читать</button>
   <button data-tab="lib"><i>▤</i>Книги</button>
+  <button data-tab="goals"><i>◎</i>Цели</button>
   <button data-tab="set"><i>⚙</i>Настройки</button>
 </nav>
 
